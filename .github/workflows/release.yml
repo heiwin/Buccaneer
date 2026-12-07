@@ -1,4 +1,4 @@
-name: "0.9.15"
+name: "0.9.16"
 on:
   push:
     tags:
@@ -64,23 +64,19 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: ${{ github.ref_name }}
           releaseBody: |
-            ## v0.9.15 — What's new
+            ## v0.9.16 — What's new
 
-            - **Quit confirmation** — Cmd+Q now asks for confirmation when downloads are still in progress, then cleans up the streaming folder exactly like closing the window.
-            - **Streaming cleanup fixed** — streamed torrents no longer reappear (and re-download) after a quit or a force-kill. The cleanup also purges librqbit's session file and now honours a custom download folder.
-            - **TV episode runtime** — each episode card shows its duration next to the air date.
-            - **IMDb link for TV series** — the detail page exposes the IMDb shortcut for shows too.
-            - **Watched / Watch later** — both actions are available directly on the detail page, next to Favorite.
-            - **Notifications** — new episodes are detected for the season actually airing even when a later season is already listed on TMDB.
-            - **UI polish** — toggles read `TV Series | Movies` and `To Watch | Watched`, and the name sort is labelled `Name` (A→Z).
+            - **Knaben v2 search** — the torrent search engine now uses Knaben's v2 API: tracker filtering happens server-side (1337x, EZTV, Nyaa.si, The Pirate Bay, Tokyo Toshokan, YTS), queries return up to 100 results, and the "Hide unsafe" / "Hide adult content" settings now actually apply.
+            - **Safer "Delete Files"** — deleting a download can no longer wipe the whole Buccaneer folder. Deletions are limited to the files the torrent actually recorded and never touch other downloads, shared subfolders, symlinks or the download root.
+            - **Reliable download history** — finished downloads record an accurate file list (with retries when the engine fails to report it), and stale entries can no longer adopt unrelated files.
 
             ## Installers
 
             Download the appropriate asset for your platform:
             - **macOS (Intel)**: `.dmg` (x86_64)
             - **macOS (Apple Silicon)**: `.dmg` (aarch64)
-            - **Windows**: `.msi`
-            - **Linux**: `.AppImage` / `.deb`
+            - **Windows**: `.msi` / `.exe` (NSIS)
+            - **Linux**: `.AppImage` / `.deb` / `.rpm`
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}

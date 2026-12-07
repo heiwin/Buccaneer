@@ -12,6 +12,10 @@ use std::sync::Mutex;
 pub struct TorrentTimes {
     pub added_at: i64,
     pub completed_at: Option<i64>,
+    /// How many polls ended with an empty file-list fetch for this finished
+    /// torrent. Used to bound the retry-before-recording behaviour so a
+    /// permanently failing fetch cannot keep the torrent in the session forever.
+    pub empty_file_fetches: u32,
 }
 
 #[derive(Serialize)]
@@ -363,6 +367,7 @@ pub async fn add_torrent(
         times.entry(id).or_insert(TorrentTimes {
             added_at: now,
             completed_at: None,
+            empty_file_fetches: 0,
         });
     }
 
@@ -408,7 +413,35 @@ pub async fn remove_torrent(
         };
         if let Some(entry) = entry {
             if delete_files {
-                delete_entry_files(&entry);
+                // Historical entries written by older builds can list files
+                // that actually belong to other downloads (the whole shared
+                // folder used to be recorded). Never delete a path that another
+                // download still owns, whether it is in the history or live.
+                let mut protected: HashSet<String> = HashSet::new();
+                if let Ok(store) = state.completed.lock() {
+                    for other in store.entries() {
+                        if other.info_hash.eq_ignore_ascii_case(&entry.info_hash)
+                            || other.output_folder != entry.output_folder
+                        {
+                            continue;
+                        }
+                        protected.extend(other.files.iter().cloned());
+                    }
+                }
+                if let Ok((_, api_port)) = state.session() {
+                    protected.extend(live_torrent_files(&state, api_port).await);
+                }
+
+                let to_delete = CompletedEntry {
+                    files: entry
+                        .files
+                        .iter()
+                        .filter(|f| !protected.contains(*f))
+                        .cloned()
+                        .collect(),
+                    ..entry.clone()
+                };
+                delete_entry_files(&to_delete);
             }
         }
         return Ok(());
@@ -657,18 +690,215 @@ mod tests {
         assert!(!dir.join("session.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    fn completed_entry(output: &std::path::Path, files: &[&str]) -> CompletedEntry {
+        CompletedEntry {
+            info_hash: "hash".to_string(),
+            name: "torrent".to_string(),
+            total_bytes: 0,
+            output_folder: output.to_string_lossy().to_string(),
+            files: files.iter().map(|f| f.to_string()).collect(),
+            finished_at: 0,
+        }
+    }
+
+    fn write_file(path: &std::path::Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"x").unwrap();
+    }
+
+    #[test]
+    fn scan_only_walks_declared_top_level_entries() {
+        let dir = temp_dir("scan-scope");
+        write_file(&dir.join("A/a.mkv"));
+        write_file(&dir.join("B/b.mkv"));
+        write_file(&dir.join("cover.jpg"));
+
+        let known = vec!["A/a.mkv".to_string(), "cover.jpg".to_string()];
+        let scanned = scan_known_files(dir.to_str().unwrap(), &known);
+
+        assert_eq!(
+            scanned,
+            vec!["A/a.mkv".to_string(), "cover.jpg".to_string()]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_keeps_nested_files_of_a_folder_torrent() {
+        let dir = temp_dir("scan-folder");
+        write_file(&dir.join("Show/e01.mkv"));
+        write_file(&dir.join("Show/sub/it.srt"));
+        write_file(&dir.join("Other/o.mkv"));
+
+        let known = vec!["Show/e01.mkv".to_string(), "Show/sub/it.srt".to_string()];
+        let mut scanned = scan_known_files(dir.to_str().unwrap(), &known);
+        scanned.sort();
+
+        assert_eq!(
+            scanned,
+            vec![
+                "Show/e01.mkv".to_string(),
+                "Show/sub/it.srt".to_string()
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_never_adopts_files_without_a_snapshot() {
+        let dir = temp_dir("scan-empty");
+        write_file(&dir.join("B/b.mkv"));
+
+        assert!(scan_known_files(dir.to_str().unwrap(), &[]).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_does_not_adopt_other_downloads_when_files_were_removed() {
+        let dir = temp_dir("scan-regression");
+        write_file(&dir.join("B/b.mkv"));
+
+        // Torrent A only declared A/a.mkv, which the user deleted from Finder.
+        let known = vec!["A/a.mkv".to_string()];
+        assert!(scan_known_files(dir.to_str().unwrap(), &known).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_removes_only_recorded_files() {
+        let dir = temp_dir("delete-scope");
+        write_file(&dir.join("A/a.mkv"));
+        write_file(&dir.join("B/b.mkv"));
+
+        let entry = completed_entry(&dir, &["A/a.mkv"]);
+        delete_entry_files(&entry);
+
+        assert!(!dir.join("A/a.mkv").exists());
+        assert!(!dir.join("A").exists());
+        assert!(dir.join("B/b.mkv").exists());
+        assert!(dir.exists(), "the shared download root must survive");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_keeps_extra_files_inside_a_folder_torrent() {
+        let dir = temp_dir("delete-folder");
+        write_file(&dir.join("Show/e01.mkv"));
+        write_file(&dir.join("Show/sub/it.srt"));
+        write_file(&dir.join("Show/notes.txt"));
+
+        let entry = completed_entry(&dir, &["Show/e01.mkv", "Show/sub/it.srt"]);
+        delete_entry_files(&entry);
+
+        assert!(!dir.join("Show/e01.mkv").exists());
+        assert!(!dir.join("Show/sub/it.srt").exists());
+        assert!(!dir.join("Show/sub").exists());
+        assert!(dir.join("Show/notes.txt").exists());
+        assert!(dir.join("Show").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_rejects_paths_outside_the_output_folder() {
+        let root = temp_dir("delete-traversal");
+        let base = root.join("base");
+        std::fs::create_dir_all(&base).unwrap();
+        let outside = root.join("outside.txt");
+        write_file(&outside);
+        write_file(&base.join("A/a.mkv"));
+
+        let entry = completed_entry(&base, &["../outside.txt", "/etc/hosts"]);
+        delete_entry_files(&entry);
+
+        assert!(outside.exists(), "must not escape the output folder");
+        assert!(base.join("A/a.mkv").exists());
+        assert!(base.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn delete_does_not_follow_symlinked_directories() {
+        use std::os::unix::fs::symlink;
+
+        let root = temp_dir("delete-symlink");
+        let base = root.join("base");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&base).unwrap();
+        write_file(&outside.join("victim.txt"));
+        symlink(&outside, base.join("link")).unwrap();
+
+        let entry = completed_entry(&base, &["link/victim.txt"]);
+        delete_entry_files(&entry);
+
+        assert!(outside.join("victim.txt").exists());
+        assert!(base.join("link").exists(), "the symlink is not a torrent file");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sanitized_relative_path_rejects_escapes() {
+        assert_eq!(
+            sanitized_relative_path("A/a.mkv"),
+            Some(std::path::PathBuf::from("A/a.mkv"))
+        );
+        assert!(sanitized_relative_path("").is_none());
+        assert!(sanitized_relative_path("../outside").is_none());
+        assert!(sanitized_relative_path("A/../../outside").is_none());
+        assert!(sanitized_relative_path("/absolute/path").is_none());
+    }
 }
 
 fn delete_entry_files(entry: &CompletedEntry) {
+    let base = std::path::Path::new(&entry.output_folder);
+    let Ok(base_canonical) = std::fs::canonicalize(base) else {
+        return;
+    };
+
     let mut parents = std::collections::HashSet::new();
     for rel in &entry.files {
-        let p = std::path::Path::new(&entry.output_folder).join(rel);
-        let _ = std::fs::remove_file(&p);
-        if let Some(parent) = p.parent() {
-            parents.insert(parent.to_path_buf());
+        // Never trust the recorded path: the store is a plain JSON file.
+        let Some(clean) = sanitized_relative_path(rel) else {
+            log::warn!(
+                "Refusing to delete suspicious path {:?} recorded for {:?}",
+                rel,
+                entry.name
+            );
+            continue;
+        };
+        // Resolve the parent and make sure it really is inside the base: a
+        // symlinked directory inside the output folder must not let the delete
+        // escape it. The file itself may be a symlink — `remove_file` removes
+        // the link, never its target.
+        let Some(name) = clean.file_name() else {
+            continue;
+        };
+        let Some(parent) = base_canonical.join(&clean).parent().map(|p| p.to_path_buf()) else {
+            continue;
+        };
+        let Ok(parent_canonical) = parent.canonicalize() else {
+            continue;
+        };
+        if !parent_canonical.starts_with(&base_canonical) {
+            log::warn!(
+                "Refusing to delete {:?}: it resolves outside {:?}",
+                rel,
+                entry.output_folder
+            );
+            continue;
         }
+        let p = parent_canonical.join(name);
+        let _ = std::fs::remove_file(&p);
+        parents.insert(parent_canonical);
     }
-    let mut dirs: Vec<_> = parents.into_iter().collect();
+
+    // Only prune empty directories strictly inside the output folder; the
+    // folder itself may be the shared download root and must never go away.
+    let mut dirs: Vec<_> = parents
+        .into_iter()
+        .filter(|d| d != &base_canonical && d.starts_with(&base_canonical))
+        .collect();
     dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
     for d in dirs {
         let empty = std::fs::read_dir(&d)
@@ -762,6 +992,7 @@ pub async fn get_active_torrents(
                                 let entry = times.entry(id_usize).or_insert(TorrentTimes {
                                     added_at: now,
                                     completed_at: None,
+                                    empty_file_fetches: 0,
                                 });
                                 if entry.completed_at.is_none() {
                                     entry.completed_at = Some(now);
@@ -798,6 +1029,12 @@ pub async fn get_active_torrents(
 
         // Record finished downloads in the completed-history store and remove
         // them from the session so their file handles are closed.
+        //
+        // The recorded file list is exactly what "Delete Files" will later act
+        // on, so an empty snapshot must be a last resort: it is retried within
+        // the poll and, if it keeps failing, the recording is postponed to the
+        // next poll a bounded number of times.
+        const MAX_EMPTY_FILE_FETCHES: u32 = 5;
         if !completions.is_empty() {
             let to_record: Vec<CompletionInfo> = {
                 let store = state.completed.lock().map_err(|e| e.to_string())?;
@@ -807,12 +1044,55 @@ pub async fn get_active_torrents(
                     .collect()
             };
 
-            let dropped: HashSet<usize> = to_record.iter().map(|c| c.id).collect();
+            let mut dropped: HashSet<usize> = HashSet::new();
 
             for c in to_record {
-                let files =
-                    fetch_torrent_files(&state.http_client, &state.api_credentials, api_port, c.id)
+                let mut files = Vec::new();
+                for attempt in 0..3u32 {
+                    files = fetch_torrent_files(
+                        &state.http_client,
+                        &state.api_credentials,
+                        api_port,
+                        c.id,
+                    )
+                    .await;
+                    if !files.is_empty() {
+                        break;
+                    }
+                    if attempt < 2 {
+                        tokio::time::sleep(std::time::Duration::from_millis(
+                            200 * u64::from(attempt + 1),
+                        ))
                         .await;
+                    }
+                }
+
+                if files.is_empty() {
+                    // Keep the torrent live so the next poll retries the fetch.
+                    // After a few failures record it anyway: without a snapshot
+                    // "Delete Files" is a no-op, which is far safer than
+                    // guessing at paths on disk.
+                    let attempts = if let Ok(mut times) = state.torrent_times.lock() {
+                        let entry = times.entry(c.id).or_insert(TorrentTimes {
+                            added_at: c.finished_at,
+                            completed_at: Some(c.finished_at),
+                            empty_file_fetches: 0,
+                        });
+                        entry.empty_file_fetches += 1;
+                        entry.empty_file_fetches
+                    } else {
+                        MAX_EMPTY_FILE_FETCHES
+                    };
+                    if attempts < MAX_EMPTY_FILE_FETCHES {
+                        continue;
+                    }
+                    log::warn!(
+                        "Recording {:?} without a file list after {} failed fetches",
+                        c.name,
+                        attempts
+                    );
+                }
+
                 {
                     let mut store = state.completed.lock().map_err(|e| e.to_string())?;
                     let _ = store.add(CompletedEntry {
@@ -828,6 +1108,7 @@ pub async fn get_active_torrents(
                 let _ = session
                     .delete(librqbit::api::TorrentIdOrHash::Id(c.id), false)
                     .await;
+                dropped.insert(c.id);
             }
 
             // The removed torrents are now represented by the history entries
@@ -872,12 +1153,13 @@ pub async fn get_active_torrents(
                 let needs_rescan = files.is_empty()
                     || !any_file_exists(&entry.output_folder, &files);
                 if needs_rescan {
-                    // The completion-time snapshot can be empty (its HTTP fetch
-                    // occasionally fails right before session removal), or its
-                    // recorded paths can be stale/incorrect. Rebuild from disk
-                    // so streaming/open work, and persist it so the store
-                    // self-heals and scans are not repeated on every poll.
-                    let scanned = scan_output_files(&entry.output_folder);
+                    // The completion-time snapshot can go stale if files were
+                    // moved or removed behind our back. Rebuild it from disk,
+                    // but ONLY inside the top-level entries the torrent already
+                    // declared: the output folder is shared by every download,
+                    // so a blind scan would adopt unrelated files and make
+                    // "Delete Files" destroy them.
+                    let scanned = scan_known_files(&entry.output_folder, &files);
                     if !scanned.is_empty() {
                         files = scanned.clone();
                         let _ = state
@@ -910,35 +1192,87 @@ pub async fn get_active_torrents(
     Ok(json)
 }
 
-/// Recursively list files on disk under `output_folder`, as paths relative to
-/// the folder (matching the shape of the snapshot recorded at completion time).
+/// Resolve a path recorded by a torrent (relative to its output folder),
+/// rejecting anything that could escape that folder: absolute paths, `..`
+/// components, prefixes and empty entries.
+fn sanitized_relative_path(rel: &str) -> Option<std::path::PathBuf> {
+    let mut clean = std::path::PathBuf::new();
+    for component in std::path::Path::new(rel).components() {
+        match component {
+            std::path::Component::Normal(part) => clean.push(part),
+            _ => return None,
+        }
+    }
+    (!clean.as_os_str().is_empty()).then_some(clean)
+}
+
+/// Rebuild the file list of a completed torrent from disk, restricted to the
+/// top-level entries it already declared (`known`). When `known` is empty no
+/// scan happens at all: the output folder is shared by every download, so
+/// there is no safe way to tell which files belong to this torrent.
+///
 /// Symlinks are never followed — a symlinked directory pointing at an ancestor
-/// would otherwise cause the traversal to loop forever.
-fn scan_output_files(output_folder: &str) -> Vec<String> {
+/// would otherwise cause the traversal to loop forever and could pull in files
+/// that belong to another download.
+fn scan_known_files(output_folder: &str, known: &[String]) -> Vec<String> {
     let base = std::path::Path::new(output_folder);
     let Ok(base_canonical) = std::fs::canonicalize(base) else {
         return Vec::new();
     };
-    let mut files = Vec::new();
-    let mut visited = std::collections::HashSet::new();
-    let mut stack = vec![base_canonical.clone()];
-    while let Some(dir) = stack.pop() {
-        if !visited.insert(dir.clone()) {
-            continue;
-        }
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+
+    // Unique top-level entries of the torrent: "Show/sub/it.srt" -> "Show".
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    for rel in known {
+        let Some(clean) = sanitized_relative_path(rel) else {
             continue;
         };
-        for entry in entries.flatten() {
-            let Ok(file_type) = entry.file_type() else {
+        let Some(first) = clean.components().next() else {
+            continue;
+        };
+        let root = std::path::PathBuf::from(first.as_os_str());
+        if !roots.contains(&root) {
+            roots.push(root);
+        }
+    }
+
+    let mut files = Vec::new();
+    for root in roots {
+        let path = base_canonical.join(&root);
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.is_file() {
+            files.push(root.to_string_lossy().to_string());
+            continue;
+        }
+        if !meta.is_dir() {
+            // Symlink or special file: leave it alone.
+            continue;
+        }
+
+        let mut visited = std::collections::HashSet::new();
+        let mut stack = vec![path];
+        while let Some(dir) = stack.pop() {
+            if !visited.insert(dir.clone()) {
+                continue;
+            }
+            let Ok(entries) = std::fs::read_dir(&dir) else {
                 continue;
             };
-            let path = entry.path();
-            if file_type.is_dir() {
-                stack.push(path);
-            } else if file_type.is_file() {
-                if let Ok(rel) = path.strip_prefix(&base_canonical) {
-                    files.push(rel.to_string_lossy().to_string());
+            for entry in entries.flatten() {
+                let Ok(file_type) = entry.file_type() else {
+                    continue;
+                };
+                let path = entry.path();
+                if file_type.is_symlink() {
+                    continue;
+                }
+                if file_type.is_dir() {
+                    stack.push(path);
+                } else if file_type.is_file() {
+                    if let Ok(rel) = path.strip_prefix(&base_canonical) {
+                        files.push(rel.to_string_lossy().to_string());
+                    }
                 }
             }
         }
@@ -950,7 +1284,49 @@ fn scan_output_files(output_folder: &str) -> Vec<String> {
 /// Used to detect stale/incorrect snapshots that deserve a disk re-scan.
 fn any_file_exists(output_folder: &str, files: &[String]) -> bool {
     let base = std::path::Path::new(output_folder);
-    files.iter().any(|rel| !rel.is_empty() && base.join(rel).is_file())
+    files.iter().any(|rel| {
+        sanitized_relative_path(rel)
+            .map(|clean| base.join(clean).is_file())
+            .unwrap_or(false)
+    })
+}
+
+/// File paths (relative to their output folder) of every torrent still live in
+/// the session. Used to avoid deleting files that belong to another download
+/// when a completed-history entry has a stale or polluted file list.
+async fn live_torrent_files(state: &State<'_, TorrentState>, port: u16) -> HashSet<String> {
+    let url = format!("http://127.0.0.1:{}/torrents", port);
+    let Ok(res) = state
+        .http_client
+        .get(&url)
+        .header("Authorization", &state.api_credentials)
+        .send()
+        .await
+    else {
+        return HashSet::new();
+    };
+    let Ok(json) = res.json::<serde_json::Value>().await else {
+        return HashSet::new();
+    };
+
+    let ids: Vec<usize> = json
+        .get("torrents")
+        .and_then(|t| t.as_array())
+        .map(|torrents| {
+            torrents
+                .iter()
+                .filter_map(|t| t.get("id").and_then(|v| v.as_u64()).map(|v| v as usize))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut files = HashSet::new();
+    for id in ids {
+        files.extend(
+            fetch_torrent_files(&state.http_client, &state.api_credentials, port, id).await,
+        );
+    }
+    files
 }
 
 async fn fetch_torrent_files(

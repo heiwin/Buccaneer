@@ -344,7 +344,7 @@ export function SettingsPage() {
                 </div>
                 <div>
                   <p className="text-sm font-medium text-gray-200">Hide unsafe results</p>
-                  <p className="text-xs text-zinc-500">Filters out very old results and high virus-score entries</p>
+                  <p className="text-xs text-zinc-500">Filters out entries with a high virus/safety score</p>
                 </div>
               </div>
               <Toggle

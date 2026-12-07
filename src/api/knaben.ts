@@ -1,10 +1,12 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { KnabenResponse } from '../types/knaben';
+import { loadSettings } from './settings';
 
 // ─── Knaben Torrent Search ────────────────────────────────────────────────────
-// All network traffic routes through the Tauri Rust backend.
-// Tracker filtering (1337x / The Pirate Bay / YTS / Nyaa.si) is applied
-// server-side in lib.rs before the result is returned here.
+// All network traffic routes through the Tauri Rust backend, which calls the
+// Knaben v2 API. Tracker filtering (see ALLOWED_TRACKERS) is applied server-side
+// via the `t=` parameter, and the `unsafe` / `xxx` flags follow the user's
+// "Hide unsafe" / "Hide adult content" settings.
 
 export async function searchTorrents(
   query: string,
@@ -12,11 +14,16 @@ export async function searchTorrents(
   source?: string,
   tvId?: number | null,
 ): Promise<KnabenResponse> {
+  // Settings are loaded from disk once and cached; this resolves immediately
+  // after app startup and falls back to defaults if the file is unreadable.
+  const settings = await loadSettings();
   return await invoke('search_torrents', {
     query,
     mediaType: mediaType ?? null,
     source: source ?? 'knaben',
     tvId: tvId ?? null,
+    hideUnsafe: settings.hideUnsafe,
+    hideXxx: settings.hideXxx,
   });
 }
 

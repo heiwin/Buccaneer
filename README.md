@@ -74,10 +74,10 @@ Pre-built installers are available on the [releases page](https://github.com/hei
 
 | OS                     | Download                                                                                                                      |
 | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| **macOS** (Apple Silicon) | [`Buccaneer_0.9.15_aarch64.dmg`](https://github.com/heiwin/Buccaneer/releases/download/v0.9.15/Buccaneer_0.9.15_aarch64.dmg) |
-| **macOS** (Intel Mac)     | [`Buccaneer_0.9.15_x64.dmg`](https://github.com/heiwin/Buccaneer/releases/download/v0.9.15/Buccaneer_0.9.15_x64.dmg)          |
-| **Windows**               | [`Buccaneer_0.9.15_x64_en-US.msi`](https://github.com/heiwin/Buccaneer/releases/download/v0.9.15/Buccaneer_0.9.15_x64_en-US.msi) |
-| **Linux**                 | [`Buccaneer_0.9.15_amd64.AppImage`](https://github.com/heiwin/Buccaneer/releases/download/v0.9.15/Buccaneer_0.9.15_amd64.AppImage) · [`Buccaneer_0.9.15_amd64.deb`](https://github.com/heiwin/Buccaneer/releases/download/v0.9.15/Buccaneer_0.9.15_amd64.deb) |
+| **macOS** (Apple Silicon) | [`Buccaneer_0.9.16_aarch64.dmg`](https://github.com/heiwin/Buccaneer/releases/download/v0.9.16/Buccaneer_0.9.16_aarch64.dmg) |
+| **macOS** (Intel Mac)     | [`Buccaneer_0.9.16_x64.dmg`](https://github.com/heiwin/Buccaneer/releases/download/v0.9.16/Buccaneer_0.9.16_x64.dmg)          |
+| **Windows**               | [`Buccaneer_0.9.16_x64_en-US.msi`](https://github.com/heiwin/Buccaneer/releases/download/v0.9.16/Buccaneer_0.9.16_x64_en-US.msi) · [`Buccaneer_0.9.16_x64-setup.exe`](https://github.com/heiwin/Buccaneer/releases/download/v0.9.16/Buccaneer_0.9.16_x64-setup.exe) |
+| **Linux**                 | [`Buccaneer_0.9.16_amd64.AppImage`](https://github.com/heiwin/Buccaneer/releases/download/v0.9.16/Buccaneer_0.9.16_amd64.AppImage) · [`Buccaneer_0.9.16_amd64.deb`](https://github.com/heiwin/Buccaneer/releases/download/v0.9.16/Buccaneer_0.9.16_amd64.deb) · [`Buccaneer-0.9.16-1.x86_64.rpm`](https://github.com/heiwin/Buccaneer/releases/download/v0.9.16/Buccaneer-0.9.16-1.x86_64.rpm) |
 
 > **⚠️ macOS Unverified Developer Notice**
 >

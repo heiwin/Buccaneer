@@ -30,9 +30,20 @@ async fn set_tmdb_api_key(state: tauri::State<'_, TmdbState>, key: String) -> Re
     Ok(())
 }
 
-// Fixed: was knaben.org/api/v1/ — correct endpoint is api.knaben.org/v1
-const KNABEN_API_URL: &str = "https://api.knaben.org/v1";
-const ALLOWED_TRACKERS: &[&str] = &["1337x", "The Pirate Bay", "YTS", "Nyaa.si", "sukebei.nyaa.si"];
+// Knaben API v2: GET-based, with tracker filtering done server-side via `t=`.
+// https://knaben.org/api/v2/
+const KNABEN_API_URL: &str = "https://api.knaben.org/v2/search";
+// Tracker ids accepted by v2 (`t=`). Sukebei (adult anime) and RuTracker are
+// intentionally excluded. See https://knaben.org/rss/ for the full list.
+const KNABEN_TRACKERS: &[&str] = &[
+    "1337x",
+    "eztv",
+    "nyaasi",
+    "thepiratebay",
+    "tokyotosho",
+    "yts",
+];
+const KNABEN_PAGE_SIZE: &str = "100";
 
 // ─── TMDB Commands ───────────────────────────────────────────────────────────
 
@@ -257,9 +268,11 @@ fn is_cam_or_telesync(title: &str) -> bool {
 }
 
 #[tauri::command]
-async fn search_torrents(query: String, media_type: Option<String>, source: Option<String>, tv_id: Option<u64>, tmdb_state: tauri::State<'_, TmdbState>, http_state: tauri::State<'_, HttpState>) -> Result<Value, String> {
+async fn search_torrents(query: String, media_type: Option<String>, source: Option<String>, tv_id: Option<u64>, hide_unsafe: Option<bool>, hide_xxx: Option<bool>, tmdb_state: tauri::State<'_, TmdbState>, http_state: tauri::State<'_, HttpState>) -> Result<Value, String> {
     let api_key = tmdb_key!(tmdb_state);
     let episode_pattern = extract_episode_pattern(&query);
+    let hide_unsafe = hide_unsafe.unwrap_or(true);
+    let hide_xxx = hide_xxx.unwrap_or(true);
 
     match source.as_deref().unwrap_or("knaben") {
         "apibay" => {
@@ -288,15 +301,9 @@ async fn search_torrents(query: String, media_type: Option<String>, source: Opti
         _ => {
             // Primary source: Knaben aggregator. Empty hits (after filters) or a
             // failure fall through to the apibay → eztv chain below.
-            match search_knaben(&http_state.client, &query, &media_type).await {
+            match search_knaben(&http_state.client, &query, &media_type, hide_unsafe, hide_xxx).await {
                 Ok(mut json) => {
                     if let Some(hits) = json.get_mut("hits").and_then(|h| h.as_array_mut()) {
-                        hits.retain(|hit| {
-                            hit.get("tracker")
-                                .and_then(|t| t.as_str())
-                                .map(|t| ALLOWED_TRACKERS.contains(&t))
-                                .unwrap_or(false)
-                        });
                         hits.retain(|hit| {
                             hit.get("title")
                                 .and_then(|t| t.as_str())
@@ -369,40 +376,76 @@ fn friendly_torrents_error(cause: &str) -> String {
     format!("unable to reach torrent sources: {cause}")
 }
 
-async fn search_knaben(client: &Client, query: &str, media_type: &Option<String>) -> Result<Value, String> {
-    let mut body = json!({
-        "search_type": "100%",
-        "search_field": "title",
-        "query": query,
-        "order_by": "seeders",
-        "order_direction": "desc",
-        "from": 0,
-        "size": 50,
-        "hide_unsafe": true,
-        "hide_xxx": true
-    });
-
-    if let Some(mt) = media_type {
-        let category_ids = match mt.as_str() {
-            "movie" => vec![3000000],
-            "tv" => vec![2000000],
-            _ => vec![],
-        };
-        if !category_ids.is_empty() {
-            body["categories"] = json!(category_ids);
+async fn search_knaben(
+    client: &Client,
+    query: &str,
+    media_type: &Option<String>,
+    hide_unsafe: bool,
+    hide_xxx: bool,
+) -> Result<Value, String> {
+    let mut url = reqwest::Url::parse(KNABEN_API_URL)
+        .map_err(|e| format!("knaben URL error: {}", e))?;
+    {
+        let trackers = KNABEN_TRACKERS.join(",");
+        let mut params = url.query_pairs_mut();
+        params.append_pair("q", query);
+        params.append_pair("sf", "title");
+        params.append_pair("o", "seeders");
+        params.append_pair("d", "desc");
+        params.append_pair("s", KNABEN_PAGE_SIZE);
+        params.append_pair("f", "0");
+        params.append_pair("t", &trackers);
+        match media_type.as_deref() {
+            Some("movie") => {
+                params.append_pair("c", "3000000");
+            }
+            Some("tv") => {
+                params.append_pair("c", "2000000");
+            }
+            _ => {}
+        }
+        // v2 hides unsafe and XXX results by default: these value-less flags opt
+        // back in when the corresponding setting is turned off.
+        if !hide_unsafe {
+            params.append_key_only("unsafe");
+        }
+        if !hide_xxx {
+            params.append_key_only("xxx");
         }
     }
 
-    let res = client
-        .post(KNABEN_API_URL)
-        .header("Content-Type", "application/json")
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("knaben error: {}", e))?;
-
-    let json: Value = res.json().await.map_err(|e| format!("knaben parse: {}", e))?;
-    Ok(json)
+    let mut last_err = String::new();
+    for attempt in 0..3u32 {
+        match client.get(url.clone()).send().await {
+            Ok(res) => {
+                let status = res.status();
+                // Knaben rate-limits aggressively (~1 req/2s in peak periods).
+                if status == reqwest::StatusCode::TOO_MANY_REQUESTS && attempt < 2 {
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    continue;
+                }
+                if !status.is_success() {
+                    let body = res.text().await.unwrap_or_default();
+                    return Err(format!(
+                        "knaben error {}: {}",
+                        status.as_u16(),
+                        body.chars().take(200).collect::<String>()
+                    ));
+                }
+                return res.json().await.map_err(|e| format!("knaben parse: {}", e));
+            }
+            Err(e) => {
+                last_err = format!("knaben error: {}", e);
+                if attempt < 2 {
+                    tokio::time::sleep(std::time::Duration::from_millis(
+                        500 * u64::from(attempt + 1),
+                    ))
+                    .await;
+                }
+            }
+        }
+    }
+    Err(last_err)
 }
 
 fn unix_to_iso(ts: i64) -> String {
@@ -1263,7 +1306,13 @@ pub fn run() {
                 // background so transient failures (port conflicts, persistence
                 // hiccups, FD exhaustion) self-heal instead of leaving every
                 // torrent command broken until a restart.
-                let retry_default = default_path.clone();
+                //
+                // The session's default output folder must be the *configured*
+                // download path: librqbit skips removing a torrent's output
+                // folder only when it equals the session default. With the
+                // app's built-in default it would remove a custom download
+                // root (and the shared root itself) once it became empty.
+                let retry_default = std::path::PathBuf::from(&base_path_str);
                 let retry_persistence = persistence_dir.clone();
                 let retry_streaming_base = base_path_str.clone();
                 let retry_username = username.clone();
