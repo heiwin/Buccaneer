@@ -22,19 +22,20 @@
 | **Icons**    | Lucide React                                                              |
 | **Animation**| Motion (Framer Motion v12)                                                |
 | **Styling**  | Tailwind CSS with custom zinc/gray palette                                |
-| **Persistence** | Tauri plugin-store (settings, favorites, watched history)              |
+| **Persistence** | Atomic JSON files via Rust commands (settings, favorites, watchlist); plugin-store for notification state |
 
 ---
 
 ## Features
 
-- **Torrent Search** — Multi-source search with smart fallback between providers.
+- **Torrent Search** — Knaben v2 as the primary source with server-side tracker filtering (1337x, EZTV, Nyaa.si, The Pirate Bay, Tokyo Toshokan, YTS), plus APIBay and EZTV as selectable sources with automatic fallback.
 - **Notification Bell** — Bell icon in the sidebar shows new episodes for favorited TV series with a badge counter; click navigates directly to the show.
 - **Stream & Download** — Stream in VLC or download with pause/resume and per-file selection within multi-file torrents.
 - **TMDB Integration** — Trending, details, cast, trailers, ratings; full Discover by genre/year/platform.
 - **TV Seasons & Episodes** — Episode browser, mark watched, quick-search across torrent sources.
-- **Favorites & History** — Persistent library with watched tracking across sessions.
-- **Settings** — API key, VLC path, speed limits, search filters, streaming providers, cleanup.
+- **Favorites** — Heart any movie or show from a card or the detail page; browse them with TV/Movies tabs, search, and sorting by name, date added, rating or last update. Favorites also drive the notification bell.
+- **Watchlist & watched history** — Two tabs (*To Watch* / *Watched*) with the same search, type and sort controls. Mark a whole title, an entire season or individual episodes as watched, and add titles with the `+` action.
+- **Settings** — TMDB API key, download folder, VLC path with auto-detect, network limits, download notifications, search filters, streaming region/providers, cache and library maintenance.
 - **Crash Recovery** — Auto-cleanup of orphaned streaming files on startup.
 - **Graceful Shutdown** — Confirms active downloads; optionally clears streamed files on exit.
 - **Deep Links** — `buccaneer://` protocol support.
@@ -51,9 +52,9 @@
 
 | OS      | Requirements                                                                 |
 | ------- | ---------------------------------------------------------------------------- |
-| macOS   | Xcode Command Line Tools (`xcode-select --install`), Node.js 20+, Rust       |
-| Windows | Visual Studio Build Tools (or VS with C++ workload), Node.js 20+, Rust       |
-| Linux   | `libwebkit2gtk-4.1-dev`, `libappindicator3-dev`, `librsvg2-dev`, `patchelf`, `libssl-dev`, `libayatana-appindicator3-dev`, Node.js 20+, Rust |
+| macOS   | Xcode Command Line Tools (`xcode-select --install`), Node.js 20+, Rust 1.77+ |
+| Windows | Visual Studio Build Tools (or VS with C++ workload), Node.js 20+, Rust 1.77+ |
+| Linux   | `libwebkit2gtk-4.1-dev`, `librsvg2-dev`, `patchelf`, `libssl-dev`, `libayatana-appindicator3-dev`, Node.js 20+, Rust 1.77+ |
 
 ### Build
 
@@ -97,9 +98,9 @@ Pre-built installers are available on the [releases page](https://github.com/hei
 
 1. **Backend-proxied network requests** — All TMDB and torrent API requests go through the Rust backend, not the frontend. This keeps API keys secure and allows server-side tracker filtering.
 
-2. **Embedded librqbit HTTP API** — librqbit runs an HTTP API on `127.0.0.1` starting at port 3030, with automatic fallback up to 3049. The frontend communicates with it via Tauri commands that internally use the librqbit Rust API.
+2. **Embedded librqbit engine** — librqbit runs in-process. The Rust backend drives it through both its Rust API and a local, authenticated HTTP API (`127.0.0.1`, ports 3030–3049, with automatic fallback) for listings, stats and details. The frontend only talks to Tauri commands.
 
-3. **Multi-source search** — Searches are routed across multiple torrent sources with automatic fallback when a source returns no results.
+3. **Multi-source search** — Knaben v2 is the primary source (server-side tracker filtering, up to 100 results per query); APIBay and EZTV are available as explicit sources, with automatic fallback when a source returns nothing.
 
 4. **In-memory TMDB cache** — TMDB responses are cached for 10 minutes using a simple in-memory Map. This prevents redundant API calls and improves perceived performance.
 
@@ -107,7 +108,7 @@ Pre-built installers are available on the [releases page](https://github.com/hei
 
 6. **Graceful exit** — On close, the app checks for active torrents and prompts the user. On forced exit, it cleans up streaming files (unless disabled in settings). librqbit's persistence saves torrent state to disk so ongoing downloads resume after restart.
 
-7. **Persistent state via plugin-store** — Settings, favorites, and watched history are persisted via `@tauri-apps/plugin-store` as JSON files in the app data directory. Library state auto-saves with a 500 ms debounce.
+7. **Persistent state** — Settings, favorites and watched/to-watch lists live in JSON files in the app data directory, written atomically by the backend with retry and fail-safe checks (a failed read blocks writes instead of overwriting existing data). Library saves are debounced at 500 ms; notification state uses Tauri plugin-store.
 
 8. **Shared HTTP clients** — A `reqwest::Client` is reused across all TMDB and torrent API requests, with a separate client for the internal librqbit HTTP API. Both enable connection pooling and TLS session reuse.
 
