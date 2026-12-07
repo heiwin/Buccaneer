@@ -85,9 +85,11 @@ export function DetailPage({ mediaType }: DetailPageProps) {
           setSelectedSeason(firstValid.season_number);
         }
         const rawTitle = isMovie(d) ? d.title : (d as TvDetails).name;
-        const releaseDate = isMovie(d) ? d.release_date : (d as TvDetails).first_air_date;
-        const year = releaseDate ? new Date(releaseDate).getFullYear() : '';
         const cleanTitle = rawTitle.replace(/[:'-]/g, ' ').replace(/\s+/g, ' ').trim();
+        // Only movies use the release year in the initial query: for TV the
+        // series year is unreliable for episode/torrent titles.
+        const releaseDate = isMovie(d) ? d.release_date : null;
+        const year = releaseDate ? new Date(releaseDate).getFullYear() : '';
         setSearchQuery(year ? `${cleanTitle} ${year}` : cleanTitle);
       })
       .catch((e: unknown) => setDetailsError(e instanceof Error ? e.message : String(e)))
@@ -173,13 +175,9 @@ export function DetailPage({ mediaType }: DetailPageProps) {
   const handleSearchEpisode = (episodeNumber: number) => {
     if (!details || isMovie(details) || selectedSeason === null) return;
 
-    const name = details.name;
-    const year = details.first_air_date
-      ? new Date(details.first_air_date).getFullYear().toString()
-      : '';
-    const rawTitle = name.replace(/[:'-]/g, ' ').replace(/\s+/g, ' ').trim();
+    const rawTitle = details.name.replace(/[:'-]/g, ' ').replace(/\s+/g, ' ').trim();
     const episode = `s${String(selectedSeason).padStart(2, '0')}e${String(episodeNumber).padStart(2, '0')}`;
-    const query = year ? `${rawTitle} ${year} ${episode}` : `${rawTitle} ${episode}`;
+    const query = `${rawTitle} ${episode}`;
 
     episodeQueryRef.current = query;
     setSearchQuery(query);

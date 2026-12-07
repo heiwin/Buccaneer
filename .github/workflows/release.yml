@@ -1,4 +1,4 @@
-name: "0.9.16"
+name: "0.9.17"
 on:
   push:
     tags:
@@ -64,11 +64,9 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: ${{ github.ref_name }}
           releaseBody: |
-            ## v0.9.16 — What's new
+            ## v0.9.17 — What's new
 
-            - **Knaben v2 search** — the torrent search engine now uses Knaben's v2 API: tracker filtering happens server-side (1337x, EZTV, Nyaa.si, The Pirate Bay, Tokyo Toshokan, YTS), queries return up to 100 results, and the "Hide unsafe" / "Hide adult content" settings now actually apply.
-            - **Safer "Delete Files"** — deleting a download can no longer wipe the whole Buccaneer folder. Deletions are limited to the files the torrent actually recorded and never touch other downloads, shared subfolders, symlinks or the download root.
-            - **Reliable download history** — finished downloads record an accurate file list (with retries when the engine fails to report it), and stale entries can no longer adopt unrelated files.
+            - **Better TV searches** — the series year is no longer added to episode queries or to the initial TV detail query, so episode torrents are no longer missed just because their release title omits the year. Movie queries are unchanged.
 
             ## Installers
 
